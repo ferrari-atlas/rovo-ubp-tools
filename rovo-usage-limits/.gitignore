@@ -1,0 +1,2 @@
+# Files the tool writes when it runs: review files, upload files, the run log (they contain emails and account IDs).
+output/

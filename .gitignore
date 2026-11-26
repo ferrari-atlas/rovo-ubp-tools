@@ -1,0 +1,4 @@
+__pycache__/
+.claude/
+rovo-usage-report/*.csv
+.DS_Store

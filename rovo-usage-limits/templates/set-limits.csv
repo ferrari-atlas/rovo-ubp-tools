@@ -1,0 +1,13 @@
+# SET-LIMITS FILE: you write this. It says who gets which limit.
+# Use it with: usage_limits.py api-set-limits --file FILE   (or ui-set-limits, fill-in-missing)
+# (ui-set-limits writes a different file for the admin upload, one row per account: templates/ui-set-limits.csv.)
+# Lines starting with # are ignored.
+# who: everyone | group:GROUP NAME | person:EMAIL-OR-ACCOUNT-ID  (a bare email or account ID also works)
+# limit: a whole number of 25 or more | unlimited (the organisation's allowance) | none (remove the limit)
+# Delete these comment lines and the example rows, keep the header row, and add your own rules.
+who,limit
+everyone,200
+group:Engineering,1000
+group:Leadership,unlimited
+person:jane@example.com,5000
+person:old.contractor@example.com,none
