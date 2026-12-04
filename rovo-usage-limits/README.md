@@ -1,6 +1,6 @@
 # Rovo credit usage limits tool
 
-This tool uses the Meters API to automate the workflow to **set, change and remove monthly Rovo credit limits**. It is for organisations that want to set per-user limits through the API rather than one by one in the admin UI.
+This tool uses the Meters API to automate the workflow to **set, change and remove monthly Rovo credit limits**. It is only meant to help customers explore the API and the various workflows around user level limits.
 Current documentation for this feature:
 https://developer.atlassian.com/cloud/admin/organization/rest/api-group-meters
 
