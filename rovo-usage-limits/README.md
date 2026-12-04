@@ -1,6 +1,6 @@
 # Rovo credit usage limits tool
 
-This tool uses the Meters API to automate the workflow to **set, change and remove monthly Rovo credit limits**. It is for organisations that want to set per-user or per-group allocations through the API rather than one by one in the admin UI.
+This tool uses the Meters API to automate the workflow to **set, change and remove monthly Rovo credit limits**. It is for organisations that want to set per-user limits through the API rather than one by one in the admin UI.
 Current documentation for this feature:
 https://developer.atlassian.com/cloud/admin/organization/rest/api-group-meters
 
@@ -16,7 +16,7 @@ https://developer.atlassian.com/cloud/admin/organization/rest/api-group-meters
 | API | What the tool uses it for |
 |---|---|
 | [Meters API](https://developer.atlassian.com/cloud/admin/organization/rest/api-group-meters) | Find the Rovo credits meter, read limits and usage, set and remove limits, and read the organisation allowance |
-| [Organizations REST API](https://developer.atlassian.com/cloud/admin/organization/rest/) | Look up the organisation, its directories, its users (by email, by status, or by group) and its groups |
+| [Organizations REST API](https://developer.atlassian.com/cloud/admin/organization/rest/) | Look up the organisation, its directories, its users (by email or status) |
 
 ### Where your key is kept
 
@@ -43,7 +43,7 @@ https://developer.atlassian.com/cloud/admin/organization/rest/api-group-meters
 ```
 python3 usage_limits.py check-setup --org acme
 ```
-The first time, it asks for the organisation ID and the key (the key stays hidden). It then shows the organisation name, whether the credits meter is available, the organisation allowance, and your groups. It changes nothing.
+The first time, it asks for the organisation ID and the key (the key stays hidden). It then shows the organisation name, whether the credits meter is available, the organisation allowance, and its directories. It changes nothing.
 
 **3. Test applying a limit to a single user.**
 
@@ -59,71 +59,53 @@ The first command shows what would happen and changes nothing (`--dry-run`). The
 
 Every command that makes changes works in the same way. It works out the changes, shows you a summary, and writes a `review.csv` you can read. Then it either asks you to confirm (`api-set-limits`) or writes a file for you to upload (`ui-set-limits`). Add `--dry-run` to `api-set-limits` to look without changing anything.
 
-### Give everyone a default limit
+### Give all active users a default limit
 ```
-python3 usage_limits.py api-set-limits --org acme --everyone --limit 200
+python3 usage_limits.py api-set-limits --org acme --all-active-users --limit 200
 ```
-"Everyone" means every active user. Because this covers the whole organisation, the tool asks you to type the number of users before it goes ahead.
-
-### Give the users in a group a different limit
-```
-python3 usage_limits.py api-set-limits --org acme --group Engineering --limit 1000
-```
-Use the group's name or its ID. If two groups have the same name, the tool stops and asks for the ID.
-
-A group limit is a snapshot. The tool sets the limit for each user who is in the group at the moment you run it. Users who join the group later aren't covered until you run it again.
+This sets the same limit on every active user as they are today. It is not a default that applies to people who join later; `fill-in-missing` (below) covers them. Because this covers the whole organisation, the tool asks you to type the number of users before it goes ahead.
 
 ### Set a limit for one user or a list of users
 ```
 python3 usage_limits.py api-set-limits --org acme --person jane@acme.com --limit 5000
 python3 usage_limits.py api-set-limits --org acme --person jane@acme.com --person raj@acme.com --limit 5000
 ```
-Use an email address or an Atlassian account ID. For a longer list, put the users in a set-limits file (see below).
+Use an email address or an Atlassian account ID. Use this for exceptions, such as someone who needs a higher limit than the default. For a longer list, put the users in a set-limits file (see below).
 
 ### Remove limits
-Use `--limit none` with any of the choices above: one user, a list, the users in a group, or everyone.
+Use `--limit none` with any of the choices above: one user, a list, or all active users.
 ```
-python3 usage_limits.py api-set-limits --org acme --group Contractors --limit none
+python3 usage_limits.py api-set-limits --org acme --person contractor@acme.com --limit none
 ```
 A user with no limit is limited only by the organisation's allowance. The tool asks you to type the number of users before it removes limits.
 
-### Make a user explicitly unlimited
-```
-python3 usage_limits.py api-set-limits --org acme --person ceo@acme.com --limit unlimited
-```
-`unlimited` sets the user's limit to the organisation's allowance, as a plain number. The summary tells you what that number is. If the allowance changes later, run the command again.
-
-`none` and `unlimited` are different. `none` removes a limit, which is the normal state for a user without one. `unlimited` is an explicit decision you make for a particular user.
-
 ### Set the limit on newly added users
 ```
-python3 usage_limits.py fill-in-missing --org acme --everyone --limit 200
+python3 usage_limits.py fill-in-missing --org acme --all-active-users --limit 200
 ```
-This gives the limit only to users who have none, such as new joiners. It never changes anyone who already has a limit, including anyone you made unlimited, so it is safe to run again and again. It asks no questions.
+This gives the limit only to users who have none, such as new joiners. It never changes anyone who already has a limit, including anyone you gave a different limit as an exception, so it is safe to run again and again. It asks no questions.
+
+The idea is that every active user always has a limit: set the default once, give exceptions their own limit, and run this to cover new joiners.
 
 The command does not run itself. It is built so that you can schedule it with your usual scheduler, such as cron or Task Scheduler, to cover new joiners every day. A scheduling guide is not included yet. If you schedule it, use the environment variables above.
 
-As a safety measure it does nothing if more than 100 users need a limit, and tells you how to allow more. That protects you from a mistake, for example a wrong group name. For a first run on a large organisation, add `--max-people` with the number it suggests.
+As a safety measure it does nothing if more than 100 users need a limit, and tells you how to allow more. That protects you from a mistake, for example a wrong file. For a first run on a large organisation, add `--max-people` with the number it suggests.
 
 ### Show limits
 ```
 python3 usage_limits.py show-limits --org acme --person jane@acme.com
-python3 usage_limits.py show-limits --org acme --group Engineering
-python3 usage_limits.py show-limits --org acme --everyone
+python3 usage_limits.py show-limits --org acme --all-active-users
 ```
 This shows each user's limit, how much they have used, how much is left, and their account status. It changes nothing.
 
 ## Implementing a lifecycle for limits
 
-Most customers start with one limit for everyone, then adjust by group, then handle exceptions. Doing that with a set-limits file means you review it once and keep it as your record.
+Most customers start with one limit for all active users, then handle exceptions. Doing that with a set-limits file means you review it once and keep it as your record.
 
 **1. Write the set-limits file.** Copy `templates/set-limits.csv` to `acme-limits.csv` and edit it:
 ```
 who,limit
-everyone,200
-group:Engineering,1000
-group:Support,1500
-group:Leadership,unlimited
+all-active-users,200
 person:jane@acme.com,5000
 person:contractor@acme.com,none
 ```
@@ -143,33 +125,26 @@ python3 usage_limits.py api-set-limits --org acme --file acme-limits.csv
 ```
 python3 usage_limits.py fill-in-missing --org acme --file acme-limits.csv
 ```
-New users get the right limit for their group.
+New users get the `all-active-users` limit. Anyone with a limit already is left alone.
 
-**5. Run step 3 again** whenever you change the file, or after group membership changes. Only what has changed is touched.
+**5. Run step 3 again** whenever you change the file. Only what has changed is touched.
 
 ### How conflicts are handled
 
-A user can match more than one line. The most specific line wins:
-
-1. A line that names the user takes precedent over everything else.
-2. Otherwise, a group line takes precedent over `everyone`.
-3. If the user is in two groups, the higher limit takes precedent. `unlimited` counts as the highest, and `none` as the lowest.
-4. Users no line covers are never touched.
+A user can match more than one line. A line that names the user takes precedent over the `all-active-users` line. If two lines of the same kind give one user different limits, the tool stops and changes nothing, so you decide which is right. Users no line covers are never touched.
 
 With the file above:
 
 | User | Matches | Gets |
 |---|---|---|
-| Jane, in Engineering | her own line, Engineering, everyone | 5000 (her own line) |
-| Sam, in Engineering | Engineering, everyone | 1000 |
-| Priya, in Engineering and Support | both groups, everyone | 1500 (higher of the two groups) |
-| Alex, in no group | everyone | 200 |
+| Jane | her own line, `all-active-users` | 5000 (her own line) |
+| Alex | `all-active-users` | 200 |
 
 ### The set-limits file
 
 - The first row is `who,limit`.
-- `who` is `everyone`, `group:NAME`, or `person:EMAIL-OR-ACCOUNT-ID`. A bare email or account ID also works.
-- `limit` is a whole number of 25 or more, `unlimited`, or `none`.
+- `who` is `all-active-users` or `person:EMAIL-OR-ACCOUNT-ID`. A bare email or account ID also works.
+- `limit` is a whole number of 25 or more, or `none`.
 - Lines that start with `#` are ignored, so you can leave notes in the file.
 - A file in the Atlassian bulk upload format (`accountId,limit`, with `delete` to remove a limit) also works as a set-limits file.
 
@@ -195,15 +170,16 @@ Don't open the upload file in Excel and save it. Excel can damage the account ID
 ## What the tool won't do without asking
 
 - **It never lowers a limit** unless you add `--allow-lowering`. A change that would lower someone's limit is held back and listed in `review.csv`. This keeps any raises you approved individually.
-- **It asks before it changes anything** when you use `api-set-limits`. For larger changes it asks you to type the number of users: removals, `everyone`, and any change to more than 500 users.
+- **It asks before it changes anything** when you use `api-set-limits`. For larger changes it asks you to type the number of users: removals, `all-active-users`, and any change to more than 500 users.
 - **It never touches a user that nothing you asked for covers.**
 - **It warns you** when a new limit is at or below a user's current usage, which blocks them straight away, and when a limit is above the organisation's allowance.
 
 ## Good to know
 
-- **Suspended users** keep any limit they had, can have a limit set, and are left out of `everyone`. Their limit is still there after they are reactivated.
+- **Suspended users** keep any limit they had, can have a limit set, and are left out of `all-active-users`. Their limit is still there after they are reactivated.
 - **Removed users** can't be looked up by email while they are removed. If they are added back, they keep the same account and the same limit.
-- **`everyone` includes bot and service accounts** that are active, the same as the active user count in Atlassian Administration. Use a `person:` line to give one of them a different limit.
+- **`all-active-users` includes bot and service accounts** that are active, the same as the active user count in Atlassian Administration. Use a `person:` line to give one of them a different limit.
+- **Limits are per person.** Atlassian does not support limits by group today, so the tool has no group option.
 - **Limits are whole numbers from 25** up to 9,223,372,036,854,775,807. Limits can be higher than the organisation's allowance. The tool warns you when they are.
 - **A limit stays from one month to the next.** Usage resets on the reset date. The limit doesn't.
 - **Every run is safe to repeat.** The tool reads the current limits first and skips anything already correct. If a run stops halfway, run the same command again.
@@ -215,7 +191,7 @@ Don't open the upload file in Excel and save it. Excel can damage the account ID
 |---|---|
 | The API key was not accepted | The key is wrong, expired, or is a personal API token. Create an organisation API key without scopes and run `check-setup` again. To clear a saved key, run `forget-keys --org NAME`. |
 | "Request failed to match any route", or a message that the credits meter is not available | The Meters API isn't enabled for your organisation. Ask your Atlassian contact to enable it. |
-| "No group called ..." | The name doesn't match. Check the spelling, or use the group's ID. `check-setup --group NAME` shows what the tool can see. |
+| A set-limits file line is rejected as "limits by group are not supported", or "'everyone' is now called 'all-active-users'" | The file is from an earlier version. Replace group lines with `person:` lines, and `everyone` with `all-active-users`. |
 | "No one with the email ..." | The user isn't in the directory. They may have been removed, or not accepted their invitation. |
 | "Would be blocked straight away" | The new limit is at or below what the user has already used this month. They can't use Rovo credits until the limit is raised or the month resets. |
 | Held back | The change would lower a limit. Add `--allow-lowering` if that is what you want. |
@@ -225,7 +201,7 @@ Don't open the upload file in Excel and save it. Excel can damage the account ID
 ## Not tested yet
 
 - The bulk upload in Atlassian Administration, which was not available when this was written.
-- Groups of more than 100 users, and runs of more than 500 users, against a live organisation. The tool has been tested with simulated data up to 50,000 users.
+- Runs of more than 500 users against a live organisation. The tool has been tested with simulated data up to 50,000 users.
 - Any system other than macOS.
 
 ## Reference
@@ -234,7 +210,7 @@ Every command takes `--org NAME`. Run `python3 usage_limits.py COMMAND --help` f
 
 | Command | What it does |
 |---|---|
-| `check-setup` | Tests the connection and shows the organisation, the credits meter, the allowance and your groups. Changes nothing. |
+| `check-setup` | Tests the connection and shows the organisation, the credits meter, the allowance and its directories. Changes nothing. |
 | `show-limits` | Shows limits and usage for chosen users. Changes nothing. |
 | `ui-set-limits` | Works out the changes and writes a file to upload. Sends nothing. |
 | `api-set-limits` | Works out the changes, shows them, asks, then sets the limits. |

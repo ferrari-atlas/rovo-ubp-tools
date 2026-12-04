@@ -2,7 +2,7 @@
 """
 Set, change and remove monthly Rovo credit limits for people in an organisation.
 
-Atlassian only stores limits per person. This tool turns "everyone", "this group" or
+Atlassian only stores limits per person. This tool turns "all active users" or
 "these people" into the right list of people and limits, shows you what would change,
 and then either:
   - gives you a file to upload in Atlassian Administration
@@ -21,7 +21,7 @@ Commands (run "python3 usage_limits.py COMMAND --help" for details):
   forget-keys      Remove the saved organisation ID and API key from the Keychain.
 
 Saying who gets which limit (for ui-set-limits, api-set-limits and fill-in-missing):
-  - For one change: --everyone, --group NAME or --person EMAIL-OR-ID, together with --limit.
+  - For one change: --all-active-users or --person EMAIL-OR-ID, together with --limit.
   - For several different limits at once: --file set-limits.csv
     (start from templates/set-limits.csv).
 
@@ -48,11 +48,11 @@ import rovo_common as rc
 from rovo_common import ApiError, Client
 
 KEYCHAIN_SERVICE = "rovo-usage-limits"
+ALL_USERS = "all-active-users"  # the name of the rule that covers every active user
 MIN_LIMIT = 25                 # smallest limit the service accepts
-UNLIMITED = "unlimited"       # a rule's limit meaning 'as much as the organisation allowance'
 MAX_LIMIT = 2**63 - 1          # largest limit the service accepts (a 64-bit whole number; found by testing)
-READ_GROUP = 100               # people per "read limits" request
-WRITE_GROUP = 50               # people per "set limits" request
+READ_BATCH = 100               # people per "read limits" request
+WRITE_BATCH = 50               # people per "set limits" request
 CONFIRM_ABOVE = 500            # more changes than this need a typed confirmation
 MAX_FILE_BYTES = 9 * 1024 * 1024   # the upload page allows 10 MiB; stay clear of it
 MAX_FILE_AGE_HOURS = 24
@@ -67,7 +67,6 @@ ID_COLUMNS = ("user id", "userid", "account id", "accountid", "id")
 EMAIL_COLUMNS = ("email", "user email", "email address")
 NAME_COLUMNS = ("name", "user name", "display name", "full name")
 STATUS_COLUMNS = ("status", "user status", "account status")
-GROUP_COLUMNS = ("groups", "group", "user groups", "group names")
 
 ask = input   # replaced in tests
 
@@ -161,16 +160,16 @@ def read_states(client, org_id, meter_id, account_ids, say=None):
     """Current limit and usage for each person. Returns {accountId: record}."""
     ids = list(account_ids)
     states = {}
-    for n, group in enumerate(chunked(ids, READ_GROUP), 1):
+    for n, batch in enumerate(chunked(ids, READ_BATCH), 1):
         _, body = client.request("POST", f"/v1/orgs/{org_id}/meters/{meter_id}/usage/search",
-                                 {"filters": {"accountIds": group}})
+                                 {"filters": {"accountIds": batch}})
         records = body.get("data") or []
-        if len(records) != len(group):
-            die(f"The service returned {len(records)} results for {len(group)} people. Stopping so nothing is guessed.")
-        for sent_id, rec in zip(group, records):
+        if len(records) != len(batch):
+            die(f"The service returned {len(records)} results for {len(batch)} people. Stopping so nothing is guessed.")
+        for sent_id, rec in zip(batch, records):
             states[rec.get("accountId") or sent_id] = rec
-        if say and len(ids) > READ_GROUP:
-            say(f"  Read current limits: {min(n * READ_GROUP, len(ids))} of {len(ids)}")
+        if say and len(ids) > READ_BATCH:
+            say(f"  Read current limits: {min(n * READ_BATCH, len(ids))} of {len(ids)}")
     return states
 
 
@@ -210,9 +209,9 @@ def remove_limit(client, org_id, meter_id, account_id):
 # ----------------------------------------------------------------- people list
 
 class User:
-    def __init__(self, account_id, email="", name="", active=True, groups=(), status=""):
+    def __init__(self, account_id, email="", name="", active=True, status=""):
         self.account_id, self.email, self.name = account_id, email, name
-        self.active, self.groups = active, set(groups)
+        self.active = active
         self.status = status or ("active" if active else "")
 
 
@@ -223,12 +222,9 @@ class People:
         self.users = {u.account_id: u for u in users}
         self.from_file = False
         self.by_email = {}
-        self.groups = {}        # lower-case name -> (display name, set of account IDs)
         for u in users:
             if u.email:
                 self.by_email.setdefault(u.email.lower(), []).append(u.account_id)
-            for g in u.groups:
-                self.groups.setdefault(g.lower(), (g, set()))[1].add(u.account_id)
 
     @classmethod
     def from_export(cls, path, say=print):
@@ -244,7 +240,7 @@ class People:
                 return next((headers[o] for o in options if o in headers), None)
 
             id_col, email_col = pick(ID_COLUMNS), pick(EMAIL_COLUMNS)
-            name_col, status_col, group_col = pick(NAME_COLUMNS), pick(STATUS_COLUMNS), pick(GROUP_COLUMNS)
+            name_col, status_col = pick(NAME_COLUMNS), pick(STATUS_COLUMNS)
             if not id_col:
                 die(f"The users file has no account ID column. Columns found: {', '.join(reader.fieldnames or [])}. "
                     f"Expected one named like 'User ID'.")
@@ -254,12 +250,11 @@ class People:
                 if not account_id:
                     continue
                 status = (row.get(status_col) or "").strip().lower() if status_col else ""
-                groups = [g.strip() for g in re.split(r"[;,|]", row.get(group_col) or "") if g.strip()] if group_col else []
                 users.append(User(account_id, (row.get(email_col) or "").strip() if email_col else "",
                                   (row.get(name_col) or "").strip() if name_col else "",
-                                  status in ("", "active"), groups, status=status))
+                                  status in ("", "active"), status=status))
         say(f"Read {len(users)} people from the users file "
-            f"(account ID: '{id_col}'; email: {email_col or 'not found'}; groups: {group_col or 'not found'}; "
+            f"(account ID: '{id_col}'; email: {email_col or 'not found'}; "
             f"status: {status_col or 'not found, treating everyone as active'}).")
         people = cls(users)
         people.from_file = True
@@ -298,49 +293,27 @@ def _user_from_api(item):
 def people_from_directory(client, org_id, directory_id, rules, say=print):
     """Looks up only what the rules need, straight from the directory (no export file)."""
     base = f"/v2/orgs/{org_id}/directories/{directory_id}"
-    users, groups, problems = {}, {}, []
-    if any(r.kind == "everyone" for r in rules):
-        say("Reading everyone in the directory ...")
+    users = {}
+    if any(r.kind == ALL_USERS for r in rules):
+        say("Reading all active users in the directory ...")
         for item in _pages(client, f"{base}/users/search", {"status": ["active"]}):
             users[item["accountId"]] = _user_from_api(item)
         say(f"  {len(users)} people found.")
-    for rule in (r for r in rules if r.kind == "group"):
-        matches = [g for g in _pages(client, f"{base}/groups/search", {"searchTerm": rule.key})
-                   if rule.key.lower() in (g.get("name", "").lower(), g.get("id", "").lower())]
-        if not matches:
-            problems.append(f"No group called '{rule.key}'.")
-            continue
-        if len(matches) > 1:
-            problems.append(f"More than one group is called '{rule.key}'. Use the group ID instead: "
-                            + ", ".join(g["id"] for g in matches))
-            continue
-        group = matches[0]
-        say(f"Reading the members of group '{group['name']}' ...")
-        members = set()
-        for item in _pages(client, f"{base}/users/search", {"groupIds": [group["id"]], "status": ["active"]}):
-            users.setdefault(item["accountId"], _user_from_api(item))
-            members.add(item["accountId"])
-        say(f"  {len(members)} members found.")
-        groups[rule.key.lower()] = (group["name"], members)
     emails = sorted({r.key.lower() for r in rules if r.kind == "person" and "@" in r.key})
     for i in range(0, len(emails), 100):
         for item in _pages(client, f"{base}/users/search", {"emails": emails[i:i + 100]}):
             users.setdefault(item["accountId"], _user_from_api(item))
-    if problems:
-        die("Some of what you asked for could not be worked out, so nothing was changed:\n" + "\n".join("  - " + p for p in problems))
-    people = People(users.values())
-    people.groups = groups
-    return people
+    return People(users.values())
 
 
 # ----------------------------------------------------------------- rules
 
 class Rule:
     def __init__(self, kind, key, limit):
-        self.kind, self.key, self.limit = kind, key, limit   # limit: whole number, UNLIMITED, or None = remove the limit
+        self.kind, self.key, self.limit = kind, key, limit   # limit: whole number, or None = remove the limit
 
     def label(self):
-        who = "everyone" if self.kind == "everyone" else f"{self.kind}:{self.key}"
+        who = ALL_USERS if self.kind == ALL_USERS else f"{self.kind}:{self.key}"
         return f"{who} -> {'no limit' if self.limit is None else self.limit}"
 
 
@@ -348,10 +321,8 @@ def parse_limit_text(text):
     text = (text or "").strip().lower()
     if text in ("none", "delete", "remove"):
         return None
-    if text == UNLIMITED:
-        return UNLIMITED
     if not re.fullmatch(r"\d+", text):
-        raise ValueError(f"'{text}' is not a whole number, 'none' or 'unlimited'")
+        raise ValueError(f"'{text}' is not a whole number or 'none'")
     n = int(text)
     if n < MIN_LIMIT:
         raise ValueError(f"{n} is too small. The smallest limit is {MIN_LIMIT}")
@@ -362,14 +333,19 @@ def parse_limit_text(text):
 
 def parse_who(text):
     text = text.strip()
-    if text.lower() == "everyone":
-        return "everyone", ""
+    if text.lower() == ALL_USERS:
+        return ALL_USERS, ""
     kind, sep, key = text.partition(":")
     kind, key = kind.strip().lower(), key.strip()
-    if kind not in ("group", "person") and (ACCOUNT_ID_RE.match(text) or "@" in text):
+    if text.lower() == "everyone":
+        raise ValueError(f"'everyone' is now called '{ALL_USERS}'")
+    if kind == "group":
+        raise ValueError("limits by group are not supported. Atlassian sets limits per person only; "
+                         "list the people with 'person:EMAIL-OR-ACCOUNT-ID' instead")
+    if kind != "person" and (ACCOUNT_ID_RE.match(text) or "@" in text):
         return "person", text          # a bare account ID or email, as in the admin upload file
-    if kind not in ("group", "person") or not key:
-        raise ValueError(f"'{text}' should be 'everyone', 'group:NAME' or 'person:EMAIL-OR-ACCOUNT-ID'")
+    if kind != "person" or not key:
+        raise ValueError(f"'{text}' should be '{ALL_USERS}' or 'person:EMAIL-OR-ACCOUNT-ID'")
     return kind, key
 
 
@@ -401,13 +377,12 @@ def load_rules_file(path):
 
 
 def rules_from_options(args):
-    """One-off changes from the command line. Every selected person/group gets the same --limit."""
-    selectors = ([("everyone", "")] if args.everyone else []) + \
-                [("group", g) for g in args.group] + [("person", p) for p in args.person]
+    """One-off changes from the command line. Every selected person gets the same --limit."""
+    selectors = ([(ALL_USERS, "")] if args.all_active_users else []) + [("person", p) for p in args.person]
     if not selectors:
         return []
     if args.limit is None:
-        die("Say what limit to set with --limit (a whole number of 25 or more, 'unlimited' (the organisation's allowance), or 'none' to remove limits).")
+        die("Say what limit to set with --limit (a whole number of 25 or more, or 'none' to remove limits).")
     try:
         limit = parse_limit_text(args.limit)
     except ValueError as e:
@@ -424,40 +399,28 @@ def check_account_id(value):
 
 
 def resolve_targets(rules, people):
-    """Turn rules into {accountId: (limit or None, rule label, used_everyone)}.
+    """Turn rules into ({accountId: (limit or None, rule label)}, whether a rule covered all active users).
 
-    A person rule beats a group rule, which beats 'everyone'. Between rules of the same
-    kind the highest limit wins: 'unlimited' is the highest and 'none' (remove the limit) the lowest.
+    A line naming a person beats the all-active-users line. If two lines of the same kind give
+    one person different limits, nothing is guessed: the tool stops and says who.
     """
-    tier = {"everyone": 1, "group": 2, "person": 3}
-    problems, best = [], {}
+    tier = {ALL_USERS: 1, "person": 2}
+    problems, best, conflicts = [], {}, set()
 
     def offer(account_id, rule):
-        rank = (tier[rule.kind], math.inf if rule.limit == UNLIMITED else -1 if rule.limit is None else rule.limit)
-        if account_id not in best or rank > best[account_id][0]:
-            best[account_id] = (rank, rule)
+        if account_id not in best or tier[rule.kind] > tier[best[account_id].kind]:
+            best[account_id] = rule
+        elif tier[rule.kind] == tier[best[account_id].kind] and rule.limit != best[account_id].limit:
+            conflicts.add(account_id)
 
     for rule in rules:
-        if rule.kind == "everyone":
+        if rule.kind == ALL_USERS:
             if people is None:
-                problems.append("'everyone' needs the users file. Add --users-export FILE.")
+                problems.append(f"'{ALL_USERS}' needs the users file. Add --users-export FILE.")
                 continue
             for u in people.users.values():
                 if u.active:
                     offer(u.account_id, rule)
-        elif rule.kind == "group":
-            if people is None:
-                problems.append(f"group:{rule.key} needs the users file. Add --users-export FILE.")
-                continue
-            found = people.groups.get(rule.key.lower())
-            if not found:
-                known = sorted(g for g, _ in people.groups.values())
-                problems.append(f"No group called '{rule.key}' in the users file. Groups found: "
-                                f"{', '.join(known[:15]) or 'none'}{' ...' if len(known) > 15 else ''}")
-                continue
-            for account_id in found[1]:
-                if people.users[account_id].active:
-                    offer(account_id, rule)
         else:
             if "@" in rule.key:
                 if people is None:
@@ -481,19 +444,15 @@ def resolve_targets(rules, people):
                 if people is not None and rule.key not in people.users:
                     print(f"Note: {rule.key} is not in the users file (fine for service or agent accounts).")
                 offer(rule.key, rule)
+    if conflicts:
+        shown = sorted(conflicts)
+        problems.append(f"{len(conflicts)} {'person is' if len(conflicts) == 1 else 'people are'} given two different "
+                        f"limits by lines of the same kind (for example {', '.join(shown[:5])}). "
+                        f"Keep one line for each person.")
     if problems:
         die("Some of what you asked for could not be worked out, so nothing was changed:\n" + "\n".join("  - " + p for p in problems))
-    used_everyone = any(r.kind == "everyone" for r in rules)
-    return {a: (r.limit, r.label()) for a, (_, r) in best.items()}, used_everyone
-
-
-def resolve_unlimited(targets, allowance):
-    """Turns 'unlimited' into the organisation's current allowance, so it is an explicit, visible number."""
-    if not any(t == UNLIMITED for t, _ in targets.values()):
-        return targets
-    if not allowance:
-        die("A rule says 'unlimited', but the organisation's allowance could not be read, so there is no number to use.")
-    return {a: (allowance if t == UNLIMITED else t, rule) for a, (t, rule) in targets.items()}
+    used_all_users = any(r.kind == ALL_USERS for r in rules)
+    return {a: (r.limit, r.label()) for a, r in best.items()}, used_all_users
 
 
 # ----------------------------------------------------------------- deciding what changes
@@ -590,7 +549,7 @@ def estimate_text(seconds):
 
 def api_time_estimate(changes, removals, rps):
     sets = changes - removals
-    requests = math.ceil(changes / READ_GROUP) + math.ceil(sets / WRITE_GROUP) + removals
+    requests = math.ceil(changes / READ_BATCH) + math.ceil(sets / WRITE_BATCH) + removals
     return estimate_text(requests / rps if rps else 0)
 
 
@@ -618,7 +577,7 @@ def build_rules(args):
     rules = load_rules_file(args.file) if args.file else []
     rules += rules_from_options(args)
     if not rules:
-        die("Say who to include: use --file set-limits.csv, or --everyone, --group NAME or --person EMAIL-OR-ID with --limit.")
+        die("Say who to include: use --file set-limits.csv, or --all-active-users or --person EMAIL-OR-ID with --limit.")
     return rules
 
 
@@ -628,7 +587,7 @@ def work_out_changes(args, only_unset=False):
     needs_people = any(r.kind != "person" or "@" in r.key for r in rules)
     client, org_id = make_client(args)
     people = load_people(args, needs_people, rules, client, org_id)
-    targets, used_everyone = resolve_targets(rules, people)
+    targets, used_all_users = resolve_targets(rules, people)
     covered = len(targets)
     print(f"{covered} {'person is' if covered == 1 else 'people are'} covered by what you asked for.")
     try:
@@ -638,24 +597,18 @@ def work_out_changes(args, only_unset=False):
     except ApiError as e:
         die(explain_api_error(e))
     allowance = (summary.get("allowance") or {}).get("total")
-    if any(t == UNLIMITED for t, _ in targets.values()):
-        print(f"'unlimited' means a limit equal to the organisation's allowance, {allowance} today. "
-              f"Work it out again if the allowance changes.")
-    targets = resolve_unlimited(targets, allowance)
     if only_unset:
         targets = {a: v for a, v in targets.items()
                    if v[0] is not None and (states.get(a) or {}).get("limit") is None}
     rows = decide(targets, states, getattr(args, "allow_lowering", False), allowance)
     return {"client": client, "org_id": org_id, "meter": meter, "people": people, "rows": rows,
-            "used_everyone": used_everyone, "allowance": allowance, "covered": covered}
+            "used_all_users": used_all_users, "allowance": allowance, "covered": covered}
 
 
 def print_summary(rows, allowance):
     count = lambda s: sum(1 for r in rows if r.status == s)
     changes = [r for r in rows if r.status == "will change"]
-    print("\nIf someone matches more than one line, the most specific wins: a line naming the person beats a "
-          "group line, and a group line beats 'everyone'. Between groups the highest limit wins "
-          "('unlimited' is highest, 'none' lowest).")
+    print(f"\nIf someone matches more than one line, the line naming the person beats the {ALL_USERS} line.")
     print("People not covered by anything you asked for are never touched.\n")
     print(f"  Will change:      {len(changes)}  ({sum(1 for r in changes if r.target is None)} removals)")
     print(f"  Already correct:  {count('already correct')}")
@@ -710,7 +663,7 @@ def cmd_api_set_limits(args):
     if args.dry_run:
         print("Dry run: nothing was changed. Run again without --dry-run to set these limits.")
         return 0
-    if not confirm_changes(len(changes), removals, w["used_everyone"], args.yes):
+    if not confirm_changes(len(changes), removals, w["used_all_users"], args.yes):
         print("Stopped. Nothing was changed.")
         return 2
     return apply_rows(w["client"], w["org_id"], w["meter"]["id"], [(r.account_id, r.target) for r in changes], folder)
@@ -718,11 +671,11 @@ def cmd_api_set_limits(args):
 
 def cmd_show_limits(args):
     rules = []
-    if args.everyone:
-        rules.append(Rule("everyone", "", None))
-    rules += [Rule("group", g, None) for g in args.group] + [Rule("person", p, None) for p in args.person]
+    if args.all_active_users:
+        rules.append(Rule(ALL_USERS, "", None))
+    rules += [Rule("person", p, None) for p in args.person]
     if not rules:
-        die("Say whose limits to show: --person EMAIL-OR-ID, --group NAME or --everyone.")
+        die("Say whose limits to show: --person EMAIL-OR-ID or --all-active-users.")
     needs_people = any(r.kind != "person" or "@" in r.key for r in rules)
     client, org_id = make_client(args)
     people = load_people(args, needs_people, rules, client, org_id)
@@ -744,11 +697,11 @@ def cmd_show_limits(args):
         print(f"{account_id:<{idw}}  {who[:36]:<36} {limit!s:>8} {rec.get('usage', 0)!s:>8} {left!s:>8}  {(u.status if u else ('' if people is None else 'not found')):<10} {state}")
 
 
-def confirm_changes(count, removals, used_everyone, assume_yes):
-    big = count > CONFIRM_ABOVE or removals > 0 or used_everyone
+def confirm_changes(count, removals, used_all_users, assume_yes):
+    big = count > CONFIRM_ABOVE or removals > 0 or used_all_users
     if big:
         print(f"\nThis will change {count} {'person' if count == 1 else 'people'} ({removals} limit {'removal' if removals == 1 else 'removals'})"
-              f"{', and the file covers everyone in the organisation' if used_everyone else ''}.")
+              f"{', and this covers every active user in the organisation' if used_all_users else ''}.")
         answer = ask(f"Type the number {count} to continue, or anything else to stop: ").strip()
         return answer == str(count)
     if assume_yes:
@@ -771,17 +724,17 @@ def apply_rows(client, org_id, meter_id, todo, folder):
     removals = [(a, t) for a, t in todo if t is None]
     problems, done = [], 0
     try:
-        for group in chunked(sets, WRITE_GROUP):
+        for batch in chunked(sets, WRITE_BATCH):
             try:
-                outcome = set_limits(client, org_id, meter_id, group)
+                outcome = set_limits(client, org_id, meter_id, batch)
             except ApiError as e:
                 if e.status in (401, 403):
                     raise
-                outcome = {a: e.detail() for a, _ in group}
-            for a, t in group:
+                outcome = {a: e.detail() for a, _ in batch}
+            for a, t in batch:
                 if outcome.get(a):
                     problems.append((a, t, outcome[a]))
-            done += len(group)
+            done += len(batch)
             print(f"  Set limits: {done} of {len(sets)}")
         for n, (a, t) in enumerate(removals, 1):
             why = remove_limit(client, org_id, meter_id, a)
@@ -862,12 +815,12 @@ def cmd_check_setup(args):
              f"used so far this cycle: {(data.get('usage') or {}).get('total')}.")
     except SystemExit as e:
         show(f"  Not available: {e.code}")
-        show("  Groups and people can still be checked below.")
+        show("  The directory can still be checked below.")
     except ApiError as e:
         show(f"  Not available: {explain_api_error(e)}")
-        show("  Groups and people can still be checked below.")
+        show("  The directory can still be checked below.")
 
-    show("\nDirectory (people and groups):")
+    show("\nDirectory:")
     try:
         _, resp = client.request("GET", f"/v2/orgs/{org_id}/directories")
         directories = resp.get("data") or []
@@ -876,27 +829,6 @@ def cmd_check_setup(args):
         directory_id = args.directory_id or (directories[0]["directoryId"] if len(directories) == 1 else None)
         if not directory_id:
             show("  Run again with --directory-id to choose one.")
-        else:
-            base = f"/v2/orgs/{org_id}/directories/{directory_id}"
-            groups = list(_pages(client, f"{base}/groups/search", {}))
-            synced = [g for g in groups if g.get("externalSynced")]
-            show(f"  {len(groups)} groups: {len(groups) - len(synced)} created in Atlassian (local), "
-                 f"{len(synced)} synced from an identity provider.")
-            show("  Synced groups: " + (", ".join(g["name"] for g in synced[:20]) or "none")
-                 + (" ..." if len(synced) > 20 else ""))
-            for name in args.group:
-                matches = [g for g in groups if name.lower() in (g.get("name", "").lower(), g.get("id", "").lower())]
-                if not matches:
-                    show(f"  Group '{name}': not found.")
-                    continue
-                for g in matches:
-                    members = list(_pages(client, f"{base}/users/search", {"groupIds": [g["id"]]}))
-                    active = sum(1 for m in members if m.get("status") == "active")
-                    show(f"  Group '{g['name']}' ({'synced from an identity provider' if g.get('externalSynced') else 'local'}): "
-                         f"{len(members)} members found through the directory, {active} of them active. "
-                         f"Compare this with the member count shown for the group in Atlassian Administration.")
-            if not args.group:
-                show("  Add --group NAME to count the members of a group and compare with the admin site.")
     except ApiError as e:
         show(f"  Failed: {e.detail()}")
     folder = Path(args.output_folder)
@@ -924,23 +856,20 @@ def build_parser():
         sp.add_argument("--directory-id", help="Which directory to look people up in (only needed if the organisation has more than one).")
         sp.add_argument("--users-export", metavar="FILE",
                         help="Optional. Use the 'Export users' file from Atlassian Administration instead of looking people up online.")
-        sp.add_argument("--everyone", action="store_true", help="Include every active person in the organisation.")
-        sp.add_argument("--group", action="append", default=[], metavar="NAME", help="Include everyone in this group (repeatable).")
+        sp.add_argument("--all-active-users", action="store_true", help="Include every active user in the organisation.")
         sp.add_argument("--person", action="append", default=[], metavar="EMAIL-OR-ID", help="Include one person (repeatable).")
 
     sp = sub.add_parser("check-setup", help="Test the connection and show what the organisation looks like.")
     common(sp)
     sp.add_argument("--directory-id", help="Which directory to check (only needed if there is more than one).")
-    sp.add_argument("--group", action="append", default=[], metavar="NAME",
-                    help="Count the members of this group, to compare with the admin site (repeatable).")
     sp.set_defaults(func=cmd_check_setup)
 
     def limits_args(sp):
         sp.add_argument("--file", metavar="FILE",
-                        help="A set-limits file (columns: who,limit) instead of --everyone/--group/--person and --limit. "
+                        help="A set-limits file (columns: who,limit) instead of --all-active-users/--person and --limit. "
                              "Start from templates/set-limits.csv.")
-        sp.add_argument("--limit", help="The limit for everyone chosen with --everyone/--group/--person: a whole number "
-                                        "of 25 or more, 'unlimited' (the organisation's allowance), or 'none' to remove limits.")
+        sp.add_argument("--limit", help="The limit for everyone chosen with --all-active-users/--person: a whole number "
+                                        "of 25 or more, or 'none' to remove limits.")
 
     sp = sub.add_parser("show-limits", help="Show current limits and usage. Changes nothing.")
     common(sp)

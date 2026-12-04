@@ -18,9 +18,9 @@ Suggested way to work:
 
 ## 1. Purpose
 
-Let an organisation admin **set, change and remove monthly Rovo credit limits** for users, whether that is everyone, the users in a group, or a list of named users, without clicking through each user.
+Let an organisation admin **set, change and remove monthly Rovo credit limits** for users, whether that is all active users or a list of named users, without clicking through each user.
 
-Atlassian stores a limit per user. There is no limit that belongs to a group. The tool's job is to turn "everyone", "this group" or "these people" into a list of users, work out what needs to change, show the admin, and apply it.
+Atlassian stores a limit per user. Limits by group are not supported today, so the tool does not offer them. The tool's job is to turn "all active users" or "these people" into a list of users, work out what needs to change, show the admin, and apply it. The intent is that every active user has a limit: a default for all active users, exceptions for named users, and a job that covers new joiners.
 
 ## 2. Who uses it and where it runs
 
@@ -33,28 +33,27 @@ Atlassian stores a limit per user. There is no limit that belongs to a group. Th
 | Need | Source |
 |---|---|
 | Find the Rovo credits meter, read limits and usage, set and remove limits, read the organisation allowance | Meters API (must be enabled for the organisation) |
-| Find the organisation, its directories, its users (by email, status or group) and its groups | Organizations REST API |
+| Find the organisation, its directories, its users (by email or status) | Organizations REST API |
 
 - One **organisation API key without scopes** covers both. It is not a personal API token. Keys expire (7 days by default, one year at most), so expect them to be renewed.
 - The tool does not need the user provisioning (SCIM) API.
 - Base address: `https://api.atlassian.com/admin`. Authentication: `Authorization: Bearer <API key>`.
-- Avoid the deprecated v1 user and group endpoints and the v2 `GET` list endpoints for users and groups.
+- Avoid the deprecated v1 user endpoints and the v2 `GET` list endpoint for users.
 
 ## 4. Capabilities
 
 Describe each as a job the admin wants done.
 
 ### 4.1 Check the setup (read-only)
-Confirm the key works and show: the organisation name, whether the credits meter is available and supports limits, the organisation allowance, and the groups. Give a plain explanation for each failure (key rejected, key for a different organisation, Meters API not enabled, meter not found). Useful extra: count the members of a named group.
+Confirm the key works and show: the organisation name, whether the credits meter is available and supports limits, the organisation allowance, and the directories. Give a plain explanation for each failure (key rejected, key for a different organisation, Meters API not enabled, meter not found).
 
 ### 4.2 Choose who and what limit
-Three ways to say who, plus a limit:
-- **Everyone**: every active user.
-- **A group**: the members of a named group (by name or ID).
+Two ways to say who, plus a limit:
+- **All active users**: every active user, as they are at the time of the run.
 - **People**: named users (by email or account ID).
-- **Limit**: a whole number, `none` (remove the limit), or `unlimited`.
+- **Limit**: a whole number, or `none` (remove the limit).
 
-Admins must also be able to give many choices at once in one file with two columns, `who` and `limit`. `who` is `everyone`, `group:NAME` or `person:EMAIL-OR-ID`. Lines starting with `#` are comments. Accepting the Atlassian bulk-upload format (`accountId,limit`, with `delete` to remove) as input is a nice extra.
+Admins must also be able to give many choices at once in one file with two columns, `who` and `limit`. `who` is `all-active-users` or `person:EMAIL-OR-ID`. Lines starting with `#` are comments. Accepting the Atlassian bulk-upload format (`accountId,limit`, with `delete` to remove) as input is a nice extra.
 
 ### 4.3 Work out the changes and show them
 Before anything changes:
@@ -72,27 +71,26 @@ Two routes sharing the same choices and the same checks. Offer whichever your en
 For chosen users: limit, usage, remaining, account status.
 
 ### 4.6 Cover new joiners
-Give a limit only to users who have none. Never change anyone who already has a limit. Safe to repeat, and safe to run unattended on a schedule. It must stop and change nothing if more users need a limit than a safety number (suggest 100), and say how to allow more. That protects against a mistake such as a wrong group name.
+Give a limit only to users who have none. Never change anyone who already has a limit. Safe to repeat, and safe to run unattended on a schedule. It must stop and change nothing if more users need a limit than a safety number (suggest 100), and say how to allow more. That protects against a mistake such as a wrong file.
 
 ## 5. Rules the tool must follow
 
-**Which choice wins when a user matches several.** The most specific wins:
-1. A named user beats everything.
-2. A group beats `everyone`.
-3. Between groups, the higher limit wins. `unlimited` is highest, `none` is lowest.
-4. Users no choice covers are never touched.
+**Which choice wins when a user matches several.**
+1. A named user beats `all-active-users`.
+2. If two choices of the same kind give one user different limits, stop and change nothing, and say who. Do not pick one.
+3. Users no choice covers are never touched.
 
 **Meaning of the limit values.**
 - `none` removes the limit. This is the normal state for a user without one.
-- `unlimited` is an explicit decision. Store it as the organisation allowance as a plain number, and tell the admin what that number is. The new-joiner job never touches anyone who has a number, so it never overrides `unlimited`.
+- There is no "unlimited" value. A user who needs more than the default gets a named-user choice with a higher number, and the new-joiner job never overrides a number someone already has.
 - Numbers are whole numbers from 25 up to 9,223,372,036,854,775,807 (the service accepts a 64-bit integer; the maximum was found by testing). A limit may be above the organisation allowance; warn but allow.
 
 **Safety.**
 - Never lower an existing limit unless the admin explicitly asks. Hold the change back and list it in the review file.
-- Ask for confirmation before applying through the API. For bigger changes (removals, `everyone`, more than about 500 users) ask the admin to type the number of users.
+- Ask for confirmation before applying through the API. For bigger changes (removals, `all-active-users`, more than about 500 users) ask the admin to type the number of users.
 - Warn when a new limit is at or below the user's current usage, because that blocks them straight away.
 - Skip anything already correct, so every run is safe to repeat and a half-finished run can be re-run.
-- Stop with a clear message, changing nothing, if any part of the request could not be resolved (unknown group, unknown email, duplicate group names, duplicate emails).
+- Stop with a clear message, changing nothing, if any part of the request could not be resolved (unknown email, duplicate emails, conflicting choices).
 - Check after applying: read the limits back and report any that do not match. Changes can take a few seconds to appear, so allow a short retry.
 - Keep a record of what was run and what was printed, so results can be reviewed later. This record holds emails and account IDs and must be treated as private.
 
@@ -112,13 +110,13 @@ These were found by building and testing against a live organisation.
 
 **Directories.** `GET /v2/orgs/{orgId}/directories`. If there is more than one, the admin must choose.
 
-**Users and groups.** Both are searches posted to `/v2/orgs/{orgId}/directories/{directoryId}/users/search` and `.../groups/search`. They return pages of up to 100 and a `links.next` cursor; send it back as `cursor` until it is absent. Users can be filtered by `status`, by `groupIds`, and by `emails` (batch these, about 100 at a time). Groups can be searched with `searchTerm`, then matched by exact name or ID.
+**Users.** A search posted to `/v2/orgs/{orgId}/directories/{directoryId}/users/search`. It returns pages of up to 100 and a `links.next` cursor; send it back as `cursor` until it is absent. Users can be filtered by `status` and by `emails` (batch these, about 100 at a time).
 
 **Slowing down.** The services answer 429 when asked too fast, and sometimes 5xx. Wait for the time given in the `X-Retry-After` (or `Retry-After`) header, otherwise back off, then retry a limited number of times. Pace requests (about 3 per second worked). Because every write sets an absolute value, retrying is always safe.
 
-**Who counts as "everyone".** Active users, matching the active user count shown in Atlassian Administration. This includes active bot and service accounts; a named-user choice can override one.
+**Who counts as "all active users".** Active users, matching the active user count shown in Atlassian Administration. This includes active bot and service accounts; a named-user choice can override one.
 
-**Account statuses.** Suspended users keep their limit, can have one set, and are left out of "everyone". Removed users cannot be looked up by email, and if they are added back they keep the same account and limit. Invited users appear as active.
+**Account statuses.** Suspended users keep their limit, can have one set, and are left out of "all active users". Removed users cannot be looked up by email, and if they are added back they keep the same account and limit. Invited users appear as active.
 
 **Upload file format.** Two columns, header exactly `accountId,limit`, limit being a number or `delete`. Write plain UTF-8 with no byte-order mark, since the upload page rejects a header that does not match exactly. Keep each file under about 9 MiB (the page allows 10) and split into numbered files if needed. Warn the admin not to open and save the file in Excel, which can turn account IDs into numbers such as `5.01E+23`; also reject such IDs when read from a file.
 
@@ -138,16 +136,15 @@ Test on a non-production organisation, or use dry-run first.
 
 1. Setup check succeeds with a valid key, and gives a clear message for a bad key, a key for another organisation, and an organisation without the Meters API.
 2. Set a limit for one user, read it back, then remove it.
-3. Set a limit for a group, and confirm the user count matches the group in Atlassian Administration.
-4. Set a limit for everyone, and confirm the count matches the active user count in Atlassian Administration. Confirm the admin is asked to type the number.
-5. Use a file with `everyone`, a group, and a named user. Confirm the named user gets their own number, a group member gets the group number, and an ungrouped user gets the `everyone` number. A user in two groups gets the higher.
-6. Lowering a limit is held back unless explicitly allowed.
-7. `unlimited` sets the allowance number. The new-joiner job then leaves that user alone.
-8. The new-joiner job gives a limit only to users with none, does nothing when all have one, and stops without changing anything when more users need one than the safety number.
-9. A limit at or below current usage produces a warning.
-10. A repeat run changes nothing. A run stopped halfway, then re-run, finishes correctly.
-11. A limit below 25, a non-number, an unknown group, and an unknown email are each rejected before anything changes.
-12. Dry-run changes nothing.
+3. Set a limit for all active users, and confirm the count matches the active user count in Atlassian Administration. Confirm the admin is asked to type the number.
+4. Use a file with `all-active-users` and a named user. Confirm the named user gets their own number and everyone else gets the `all-active-users` number. Give one user two different numbers in the same file and confirm the run stops.
+5. Lowering a limit is held back unless explicitly allowed.
+6. The new-joiner job leaves a user with an exception number alone.
+7. The new-joiner job gives a limit only to users with none, does nothing when all have one, and stops without changing anything when more users need one than the safety number.
+8. A limit at or below current usage produces a warning.
+9. A repeat run changes nothing. A run stopped halfway, then re-run, finishes correctly.
+10. A limit below 25, a non-number, a group line, and an unknown email are each rejected before anything changes.
+11. Dry-run changes nothing.
 
 ## 9. Choices for you
 
@@ -160,15 +157,15 @@ Decide these to fit your environment. The spec works with any of them.
 - **Which apply route to offer.** API only, upload file only, or both.
 - **Who approves.** Interactive confirmation at the prompt, or a review-file approval step in your change process.
 - **Where results go.** Local folder, shared drive, ticket attachment. The files contain emails and account IDs.
-- **Group source.** Read directly from the directory (as above), or from an exported users file if the API is not available to you.
-- **Scale.** The original was tested with simulated data up to 50,000 users, and with a live organisation on small groups. Check your own size.
+- **User source.** Read directly from the directory (as above), or from an exported users file if the API is not available to you.
+- **Scale.** The original was tested with simulated data up to 50,000 users, and with a live organisation on small runs. Check your own size.
 
 ## 10. Suggested build order
 
 1. Connection and setup check (4.1).
 2. Read limits and usage for a few named users (4.5).
 3. Set and remove for a named user, with read-back verification (4.4, API route).
-4. Everyone and groups, including paging.
+4. All active users, including paging.
 5. Choice file and the winning rules (4.2, section 5).
 6. Review file, dry-run, confirmations and warnings (4.3).
 7. New-joiner job (4.6).
@@ -178,12 +175,12 @@ Decide these to fit your environment. The spec works with any of them.
 ## 11. Not yet verified
 
 - The upload route through Atlassian Administration, because the page was not available when this was written.
-- Groups over 100 users and runs over 500 users against a live organisation (tested with simulated data only).
+- Runs over 500 users against a live organisation (tested with simulated data only).
 - Operating systems other than macOS.
 
 ## 12. Out of scope
 
 - Setting the organisation's overall allowance.
-- Creating or changing users and groups.
+- Creating or changing users.
 - Limits for anything other than the Rovo credits meter.
 - Changing limits based on usage during the month.

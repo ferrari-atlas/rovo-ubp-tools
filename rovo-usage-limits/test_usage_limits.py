@@ -128,41 +128,40 @@ class ClientTests(unittest.TestCase):
 
 class RuleTests(unittest.TestCase):
     def people(self):
-        users = [ul.User(acct(1), "a@x.com", "A", True, ["Eng", "Leaders"]),
-                 ul.User(acct(2), "b@x.com", "B", True, ["Eng"]),
-                 ul.User(acct(3), "c@x.com", "C", False, ["Eng"]),
-                 ul.User(acct(4), "d@x.com", "D", True, [])]
+        users = [ul.User(acct(1), "a@x.com", "A", True),
+                 ul.User(acct(2), "b@x.com", "B", True),
+                 ul.User(acct(3), "c@x.com", "C", False),
+                 ul.User(acct(4), "d@x.com", "D", True)]
         return ul.People(users)
 
-    def test_person_beats_group_beats_everyone_and_highest_group_wins(self):
-        rules = [ul.Rule("everyone", "", 200), ul.Rule("group", "eng", 1000),
-                 ul.Rule("group", "Leaders", 3000), ul.Rule("person", "b@x.com", 50)]
+    def test_person_beats_all_active_users(self):
+        rules = [ul.Rule(ul.ALL_USERS, "", 200), ul.Rule("person", "b@x.com", 50)]
         targets, used = ul.resolve_targets(rules, self.people())
         self.assertTrue(used)
-        self.assertEqual(targets[acct(1)][0], 3000)   # highest of two groups
-        self.assertEqual(targets[acct(2)][0], 50)     # person rule beats group even though lower
-        self.assertEqual(targets[acct(4)][0], 200)    # only 'everyone'
+        self.assertEqual(targets[acct(1)][0], 200)    # only the all-active-users line
+        self.assertEqual(targets[acct(2)][0], 50)     # person line beats it, even though lower
+        self.assertEqual(targets[acct(4)][0], 200)
         self.assertNotIn(acct(3), targets)            # inactive users are skipped
 
-    def test_unlimited_is_highest_and_none_is_lowest_between_groups(self):
-        rules = [ul.Rule("group", "Eng", 1000), ul.Rule("group", "Leaders", ul.UNLIMITED)]
-        targets, _ = ul.resolve_targets(rules, self.people())
-        self.assertEqual(targets[acct(1)][0], ul.UNLIMITED)
-        rules = [ul.Rule("group", "Eng", 1000), ul.Rule("group", "Leaders", None)]
-        targets, _ = ul.resolve_targets(rules, self.people())
-        self.assertEqual(targets[acct(1)][0], 1000)     # 'none' never beats a real limit in the same tier
-
-    def test_unlimited_becomes_the_organisation_allowance(self):
-        targets = {"a": (ul.UNLIMITED, "r"), "b": (300, "r"), "c": (None, "r")}
-        self.assertEqual(ul.resolve_unlimited(targets, 100000), {"a": (100000, "r"), "b": (300, "r"), "c": (None, "r")})
-        with self.assertRaises(SystemExit):
-            ul.resolve_unlimited(targets, None)
-
-    def test_unknown_email_and_group_stop_the_run(self):
-        for rule in (ul.Rule("person", "nobody@x.com", 100), ul.Rule("group", "Ghosts", 100)):
+    def test_two_lines_of_the_same_kind_with_different_limits_stop_the_run(self):
+        for rules in ([ul.Rule(ul.ALL_USERS, "", 200), ul.Rule(ul.ALL_USERS, "", 300)],
+                      [ul.Rule("person", "a@x.com", 200), ul.Rule("person", acct(1), 300)]):
             with self.assertRaises(SystemExit) as cm:
-                ul.resolve_targets([rule], self.people())
-            self.assertIn("could not be worked out", str(cm.exception))
+                ul.resolve_targets(rules, self.people())
+            self.assertIn("two different limits", str(cm.exception))
+        targets, _ = ul.resolve_targets([ul.Rule(ul.ALL_USERS, "", 200), ul.Rule(ul.ALL_USERS, "", 200)], self.people())
+        self.assertEqual(targets[acct(1)][0], 200)    # the same limit twice is harmless
+
+    def test_unknown_email_stops_the_run(self):
+        with self.assertRaises(SystemExit) as cm:
+            ul.resolve_targets([ul.Rule("person", "nobody@x.com", 100)], self.people())
+        self.assertIn("could not be worked out", str(cm.exception))
+
+    def test_group_lines_are_not_supported(self):
+        with self.assertRaises(ValueError):
+            ul.parse_who("group:Engineering")
+        with self.assertRaises(ValueError):
+            ul.parse_who("everyone")
 
     def test_excel_damaged_account_id_is_caught(self):
         with self.assertRaises(SystemExit) as cm:
@@ -172,8 +171,7 @@ class RuleTests(unittest.TestCase):
     def test_limit_text(self):
         self.assertEqual(ul.parse_limit_text("25"), 25)
         self.assertIsNone(ul.parse_limit_text("none"))
-        self.assertEqual(ul.parse_limit_text("Unlimited"), ul.UNLIMITED)
-        for bad in ("24", "1.5", "-5", "", "lots"):
+        for bad in ("24", "1.5", "-5", "", "lots", "unlimited"):
             with self.assertRaises(ValueError):
                 ul.parse_limit_text(bad)
 
@@ -247,9 +245,9 @@ class EndToEndTests(unittest.TestCase):
     def users_file(self, n):
         p = Path(self.dir.name) / "users.csv"
         with open(p, "w", encoding="utf-8-sig", newline="") as f:
-            f.write("User ID,Email,User name,User status,Groups\n")
+            f.write("User ID,Email,User name,User status\n")
             for i in range(1, n + 1):
-                f.write(f"{acct(i)},u{i}@x.com,User {i},Active,{'Eng' if i % 2 else ''}\n")
+                f.write(f"{acct(i)},u{i}@x.com,User {i},Active\n")
         return p
 
     def latest(self, name="ui-set-limits.csv"):
@@ -259,7 +257,7 @@ class EndToEndTests(unittest.TestCase):
         api = FakeApi(limits={acct(1): 5000, acct(2): 100}, usage={acct(3): 500})
         users = self.users_file(6)
         wanted = Path(self.dir.name) / "set-limits.csv"
-        wanted.write_text("who,limit\ngroup:Eng,1000\nperson:u3@x.com,200\nperson:" + acct(6) + ",none\n")
+        wanted.write_text("who,limit\nall-active-users,1000\nperson:u3@x.com,200\nperson:" + acct(6) + ",none\n")
         base = ["--org", "t", "--file", str(wanted), "--users-export", str(users)] + self.out
         code, text = run(["ui-set-limits"] + base, api)
         self.assertEqual(code, 0, text)
@@ -270,7 +268,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("blocked", review)               # acct(3): limit 200 below usage 500
         rows = dict(upload_rows(self.latest()))
         self.assertNotIn(acct(1), rows)                # held back
-        self.assertNotIn(acct(2), rows)                # in no line, so never touched
+        self.assertEqual(rows[acct(2)], 1000)          # raised from 100 by the all-active-users line
         self.assertEqual(rows[acct(5)], 1000)
 
         code, text = run(["api-set-limits", "--dry-run"] + base, api)
@@ -278,10 +276,11 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("Dry run", text)
         self.assertEqual(api.limits.get(acct(3)), None)
 
-        code, text = run(["api-set-limits"] + base, api, inputs=["y"])
+        code, text = run(["api-set-limits"] + base, api, inputs=["4"])   # covering all active users needs the typed number
         self.assertEqual(code, 0, text)
         self.assertEqual(api.limits[acct(3)], 200)
         self.assertEqual(api.limits[acct(5)], 1000)
+        self.assertEqual(api.limits[acct(2)], 1000)
         self.assertNotIn(acct(6), api.limits)
         self.assertEqual(api.limits[acct(1)], 5000)    # protected
 
@@ -304,9 +303,9 @@ class EndToEndTests(unittest.TestCase):
         api = FakeApi()
         n = 1234
         users = self.users_file(n)
-        args = ["api-set-limits", "--org", "t", "--everyone", "--limit", "100", "--users-export", str(users)] + self.out
+        args = ["api-set-limits", "--org", "t", "--all-active-users", "--limit", "100", "--users-export", str(users)] + self.out
         code, _ = run(args + ["--yes"], api, inputs=["no"])
-        self.assertEqual(code, 2)                      # everyone / more than 500 needs the typed number, --yes is not enough
+        self.assertEqual(code, 2)                      # all-active-users / more than 500 needs the typed number, --yes is not enough
         self.assertEqual(api.limits, {})
         code, _ = run(args, api, inputs=[str(n)])
         self.assertEqual(code, 0)
@@ -327,7 +326,7 @@ class EndToEndTests(unittest.TestCase):
         api = FakeApi()
         users = self.users_file(n)
         started = time.time()
-        code, text = run(["ui-set-limits", "--org", "t", "--everyone", "--limit", "200", "--users-export", str(users)] + self.out, api)
+        code, text = run(["ui-set-limits", "--org", "t", "--all-active-users", "--limit", "200", "--users-export", str(users)] + self.out, api)
         self.assertEqual(code, 0, text)
         self.assertEqual(sum(1 for m, p in api.calls if p.endswith("/usage/search")), n // 100)
         self.assertEqual(len(upload_rows(self.latest())), n)
@@ -335,8 +334,8 @@ class EndToEndTests(unittest.TestCase):
     def test_fill_in_missing_only_gives_limits_to_people_without_one(self):
         api = FakeApi(limits={acct(1): 5000, acct(2): 50})   # these two already have limits
         users = self.users_file(5)
-        args = ["fill-in-missing", "--org", "t", "--everyone", "--limit", "200", "--users-export", str(users)] + self.out
-        code, text = run(args, api)                          # no questions asked, even for 'everyone'
+        args = ["fill-in-missing", "--org", "t", "--all-active-users", "--limit", "200", "--users-export", str(users)] + self.out
+        code, text = run(args, api)                          # no questions asked, even for 'all-active-users'
         self.assertEqual(code, 0, text)
         self.assertEqual(api.limits[acct(1)], 5000)          # untouched, even though higher
         self.assertEqual(api.limits[acct(2)], 50)            # untouched, even though lower
@@ -348,7 +347,7 @@ class EndToEndTests(unittest.TestCase):
     def test_fill_in_missing_stops_when_far_more_people_than_expected(self):
         api = FakeApi()
         users = self.users_file(30)
-        code, text = run(["fill-in-missing", "--org", "t", "--everyone", "--limit", "200", "--max-people", "10",
+        code, text = run(["fill-in-missing", "--org", "t", "--all-active-users", "--limit", "200", "--max-people", "10",
                           "--users-export", str(users)] + self.out, api)
         self.assertEqual(code, 2)
         self.assertEqual(api.limits, {})
@@ -363,22 +362,7 @@ class EndToEndTests(unittest.TestCase):
                 ul.parse_limit_text(bad)
 
 
-    def test_unlimited_is_set_as_the_allowance_and_protected_from_the_daily_job(self):
-        api = FakeApi(limits={acct(2): 50})
-        users = self.users_file(4)
-        code, text = run(["api-set-limits", "--org", "t", "--person", "u1@x.com", "--limit", "unlimited",
-                          "--users-export", str(users), "--yes"] + self.out, api)
-        self.assertEqual(code, 0, text)
-        self.assertIn("equal to the organisation's allowance, 100000", text)
-        self.assertEqual(api.limits[acct(1)], 100000)    # the allowance in FakeApi
-        code, text = run(["fill-in-missing", "--org", "t", "--everyone", "--limit", "200",
-                          "--users-export", str(users)] + self.out, api)
-        self.assertEqual(api.limits[acct(1)], 100000)    # explicit unlimited left alone
-        self.assertEqual(api.limits[acct(2)], 50)        # existing limit left alone
-        self.assertEqual({api.limits[acct(i)] for i in (3, 4)}, {200})
-    def test_check_setup_still_reports_groups_when_the_meter_is_not_switched_on(self):
-        members = [{"accountId": acct(i), "status": "active", "accountType": "atlassian"} for i in range(1, 4)]
-
+    def test_check_setup_still_reports_the_directory_when_the_meter_is_not_switched_on(self):
         def transport(method, url, headers, data):
             path = url.split("/admin", 1)[1]
             out = lambda status, obj: (status, {}, json.dumps(obj).encode())
@@ -388,68 +372,54 @@ class EndToEndTests(unittest.TestCase):
                 return out(404, {"message": "Request failed to match any route"})
             if path == f"/v2/orgs/{ORG}/directories":
                 return out(200, {"data": [{"directoryId": "d-1", "name": "Other"}]})
-            if path.endswith("/groups/search"):
-                return out(200, {"data": [{"id": "g-1", "name": "Okta-Sales", "externalSynced": True},
-                                          {"id": "g-2", "name": "Local-Team", "externalSynced": False}], "links": {}})
-            if path.endswith("/users/search"):
-                return out(200, {"data": members, "links": {}})
             raise AssertionError(path)
         with mock.patch.object(ul, "make_client", lambda args: (make_client(transport), ORG)):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                code = ul.main(["check-setup", "--org", "t", "--group", "okta-sales"] + self.out)
+                code = ul.main(["check-setup", "--org", "t"] + self.out)
         text = out.getvalue()
         self.assertEqual(code, 0, text)
-        self.assertIn("1 synced from an identity provider", text)
-        self.assertIn("'Okta-Sales' (synced from an identity provider): 3 members", text)
+        self.assertIn("1 directory: Other (d-1)", text)
+        self.assertNotIn("group", text.lower())
 
 
     def test_templates_load_and_upload_format_files_work_as_set_limits_files(self):
         here = Path(ul.__file__).parent / "templates"
         wanted = ul.load_rules_file(here / "set-limits.csv")
         self.assertEqual([(r.kind, r.limit) for r in wanted],
-                         [("everyone", 200), ("group", 1000), ("group", ul.UNLIMITED), ("person", 5000), ("person", None)])
+                         [(ul.ALL_USERS, 200), ("person", 5000), ("person", None)])
         upload = ul.load_rules_file(here / "ui-set-limits.csv")   # accountId,limit
         self.assertEqual([(r.kind, r.limit) for r in upload], [("person", 200), ("person", 1000), ("person", None)])
         self.assertEqual(len(upload_rows(here / "ui-set-limits.csv")), 3)   # and it is exactly the admin upload format
 
 
 class DirectoryLookupTests(unittest.TestCase):
-    """Looking up groups and people straight from the directory (with paging)."""
+    """Looking up people straight from the directory (with paging)."""
 
     def make_directory(self):
-        engineers = [{"accountId": acct(i), "accountType": "atlassian", "status": "active",
-                      "email": f"p{i}@x.com", "name": f"P{i}"} for i in range(1, 251)]
+        users = [{"accountId": acct(i), "accountType": "atlassian", "status": "active",
+                  "email": f"p{i}@x.com", "name": f"P{i}"} for i in range(1, 251)]
 
         def transport(method, url, headers, data):
             path = url.split("/admin", 1)[1]
             body = json.loads(data) if data else {}
             out = lambda obj: (200, {}, json.dumps(obj).encode())
-            if path.endswith("/groups/search"):
-                return out({"data": [{"id": "g-1", "name": "Engineering", "externalSynced": False},
-                                     {"id": "g-2", "name": "Engineering-Archive", "externalSynced": True}],
-                            "links": {"next": None}})
             if path.endswith("/users/search"):
                 self.assertLessEqual(body["limit"], 100)
+                self.assertNotIn("groupIds", body)
                 start = int(body.get("cursor") or 0)
-                members = engineers if body.get("groupIds") == ["g-1"] else engineers[:3]
-                page = members[start:start + body["limit"]]
-                more = start + body["limit"] < len(members)
+                page = users[start:start + body["limit"]]
+                more = start + body["limit"] < len(users)
                 return out({"data": page, "links": {"next": str(start + body["limit"]) if more else None}})
-            raise AssertionError(path)
+            raise AssertionError(path)   # no group endpoint is ever called
         return transport
 
-    def test_group_members_are_read_across_pages_and_exact_name_matched(self):
+    def test_all_active_users_are_read_across_pages(self):
         client = make_client(self.make_directory())
-        people = ul.people_from_directory(client, ORG, "d-1", [ul.Rule("group", "engineering", 200)], say=lambda *_: None)
-        targets, _ = ul.resolve_targets([ul.Rule("group", "engineering", 200)], people)
+        rules = [ul.Rule(ul.ALL_USERS, "", 200)]
+        people = ul.people_from_directory(client, ORG, "d-1", rules, say=lambda *_: None)
+        targets, _ = ul.resolve_targets(rules, people)
         self.assertEqual(len(targets), 250)
-
-    def test_unknown_group_stops_with_plain_message(self):
-        client = make_client(self.make_directory())
-        with self.assertRaises(SystemExit) as ctx:
-            ul.people_from_directory(client, ORG, "d-1", [ul.Rule("group", "Nope", 200)], say=lambda *_: None)
-        self.assertIn("No group called 'Nope'", str(ctx.exception))
 
 
 if __name__ == "__main__":
