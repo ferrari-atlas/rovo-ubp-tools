@@ -156,9 +156,9 @@ Both ways use the same choices and the same checks.
 |---|---|---|
 | What it does | Writes `ui-set-limits.csv`. You upload it in Atlassian Administration > Usage > Meters > Rovo credits > Set usage limits. | Sets the limits for you. |
 | Sends anything to Atlassian | No | Yes, after you confirm |
-| How long it takes | The upload can take a few hours. You get an email when it's done. | Minutes, even for tens of thousands of users |
+| How long it takes | Setting the limits may take some time. You get an email when it's done. | Minutes, even for tens of thousands of users |
 | You see | Atlassian's own results file | A result for every user, and `needs-attention.csv` for any that failed |
-| Needs | The bulk upload page, which is being rolled out | An API key |
+| Needs | Access to the bulk upload page in Atlassian Administration | An API key |
 
 ```
 python3 usage_limits.py ui-set-limits  --org acme --file acme-limits.csv
@@ -200,7 +200,7 @@ Don't open the upload file in Excel and save it. Excel can damage the account ID
 
 ## Not tested yet
 
-- The bulk upload in Atlassian Administration, which was not available when this was written.
+- Large upload files (over about 9 MiB, which the tool splits into numbered files), and how long an upload takes for thousands of users. Small uploads that set a limit, remove one and set one below current usage were tested and work. An upload of 45 users finished almost at once.
 - Runs of more than 500 users against a live organisation. The tool has been tested with simulated data up to 50,000 users.
 - Any system other than macOS.
 

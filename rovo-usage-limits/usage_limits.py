@@ -637,7 +637,7 @@ def cmd_ui_set_limits(args):
     for p in paths:
         print(f"File to upload: {p}")
     print("\nTo set these limits, upload the file in Atlassian Administration > Usage > Meters > Rovo credits > "
-          "Set usage limits. This can take a few hours and you get an email when it is done.")
+          "Set usage limits. Setting the limits may take some time and you get an email when it is done.")
     removals = sum(1 for r in changes if r.target is None)
     print(f"To set them straight away instead, run the same command with api-set-limits in place of "
           f"ui-set-limits ({api_time_estimate(len(changes), removals, args.requests_per_second)}).")

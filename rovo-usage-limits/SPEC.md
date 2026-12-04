@@ -63,7 +63,7 @@ Before anything changes:
 4. Show a short summary and write a review file the admin can read (one row per user: current limit, new limit, reason, warnings).
 
 ### 4.4 Apply the changes
-Two routes sharing the same choices and the same checks. Offer whichever your environment allows; the first route needs an upload page that was not available when this was written.
+Two routes sharing the same choices and the same checks. Offer whichever your environment allows.
 - **Produce a file for the admin to upload** in Atlassian Administration (Usage > Meters > Rovo credits > Set usage limits). Sends nothing.
 - **Set the limits through the API** after the admin confirms. Include a dry-run that shows what would happen and changes nothing.
 
@@ -169,12 +169,12 @@ Decide these to fit your environment. The spec works with any of them.
 5. Choice file and the winning rules (4.2, section 5).
 6. Review file, dry-run, confirmations and warnings (4.3).
 7. New-joiner job (4.6).
-8. Upload-file route, once the upload page is available to you.
+8. Upload-file route.
 9. Scheduling.
 
 ## 11. Not yet verified
 
-- The upload route through Atlassian Administration, because the page was not available when this was written.
+- Upload files large enough to need splitting (over about 9 MiB) in Atlassian Administration, and how long an upload takes for thousands of users. Small uploads that set a limit, remove one and set one below current usage were tested and work. An upload of 45 users finished almost at once.
 - Runs over 500 users against a live organisation (tested with simulated data only).
 - Operating systems other than macOS.
 
